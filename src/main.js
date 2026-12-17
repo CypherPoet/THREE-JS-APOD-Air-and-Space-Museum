@@ -67,7 +67,7 @@ fetchApod()
 
     ui.setHudDate(apod.date);
     ui.setHudTitle(apod.title);
-    ui.setHudCredit(apod.credit ? `Image · ${apod.credit}` : "Image · NASA / APOD");
+    ui.setHudCredit(apod.credit ? `Image · ${apod.credit}` : "");
 
     if (apod.fallbackNote) ui.showToast(apod.fallbackNote, 7000);
 

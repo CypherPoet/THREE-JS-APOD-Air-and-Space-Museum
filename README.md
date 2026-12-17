@@ -37,8 +37,8 @@ There's also a recorded walkthrough at [`media/walkthrough.mp4`](media/walkthrou
 ┌──────────────────────────────────────────────────────────────┐
 │  GitHub Action (cron: 06:30 UTC)                             │
 │      └── node scripts/fetch-apod.mjs                         │
-│              ├── fetch apod.nasa.gov/astropix.html           │
-│              ├── parse title / date / credit / explanation   │
+│              ├── fetch NASA APOD Basic JSON by date           │
+│              ├── use source date / title / optional credit / explanation   │
 │              ├── download HD image, magick → ~250 KB JPEG    │
 │              ├── append data/archive/<date>.{json,jpg}       │
 │              └── update data/manifest.json (latest, entries) │
@@ -99,7 +99,7 @@ node scripts/fetch-apod.mjs
 │   ├── apod.js                      — manifest.json → latest archive entry
 │   └── ui.js                        — boot, HUD, reader, dial, toast
 ├── scripts/
-│   └── fetch-apod.mjs               — APOD scraper (Node, no deps)
+│   └── fetch-apod.mjs               — APOD importer (Node + ImageMagick or sips)
 ├── data/
 │   ├── manifest.json                — { latest, entries: […] }
 │   └── archive/

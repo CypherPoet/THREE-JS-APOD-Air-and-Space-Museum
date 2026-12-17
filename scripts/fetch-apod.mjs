@@ -2,8 +2,7 @@
 // =================================================================
 // fetch-apod.mjs
 //
-// Scrapes https://apod.nasa.gov/apod/astropix.html, parses its
-// (gloriously simple) HTML, and writes to an append-only archive:
+// Reads NASA's dated APOD Basic JSON and writes to an append-only archive:
 //
 //   data/
 //   ├── manifest.json                  { latest: YYYY-MM-DD, entries: [...] }
@@ -20,13 +19,13 @@
 //   - local refresh (`node scripts/fetch-apod.mjs`)
 //   - .github/workflows/refresh-apod.yml (daily cron)
 //
-// Pass `--from=path/to/file.html` to parse a local HTML file instead
-// of fetching the live page (handy for testing).
+// Pass `--date=YYYY-MM-DD` (or APOD_DATE) to select a NASA record.
+// Pass `--from=path/to/file.json` or an archived HTML file to use a local fixture.
 // =================================================================
 
-import { mkdir, readFile, writeFile, stat, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, stat, readdir, rename, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -38,59 +37,53 @@ const MANIFEST_PATH = resolve(DATA_DIR, "manifest.json");
 const APOD_URL = "https://apod.nasa.gov/apod/astropix.html";
 const APOD_BASE = "https://apod.nasa.gov/apod/";
 
-function buildApodUrl(dateKey) {
-  // dateKey: YYYY-MM-DD → apod.nasa.gov/apod/apYYMMDD.html
-  const match = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) throw new Error(`APOD_DATE must be YYYY-MM-DD, got "${dateKey}"`);
-  return `${APOD_BASE}ap${match[1].slice(2)}${match[2]}${match[3]}.html`;
-}
+const APOD_BASIC_URL = "https://science.nasa.gov/wp-json/wp/v2/apod-basic";
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const overrideDate = process.env.APOD_DATE || args.date;
-  const sourceUrl = overrideDate ? buildApodUrl(overrideDate) : APOD_URL;
-
-  console.log(`> fetching APOD… (${sourceUrl})`);
-  const html = args.from
-    ? await readFile(args.from, "utf8")
-    : await fetchText(sourceUrl);
-
-  console.log("> parsing…");
-  const parsed = parseApod(html);
-  // When APOD_DATE is set, we know the intended date — trust it over the
-  // parsed value, which can fall back to "today" if the page predates the
-  // current HTML format. The parsed date remains useful as a sanity check.
-  const dateKey = overrideDate || parsed.date;
-  if (overrideDate && parsed.date !== overrideDate) {
-    console.log(`> note: page-internal date "${parsed.date}" — using override "${overrideDate}"`);
+  const requestedDate = process.env.APOD_DATE || args.date || new Date().toISOString().slice(0, 10);
+  if (typeof requestedDate !== "string" || !DATE_KEY.test(requestedDate)) {
+    throw new Error("The requested APOD date must be YYYY-MM-DD");
   }
 
-  console.log(`> title:  ${parsed.title}`);
-  console.log(`> date:   ${dateKey}`);
-  console.log(`> image:  ${parsed.image_url}`);
+  const sourceUrl = `${APOD_BASIC_URL}/${requestedDate.slice(2).replaceAll("-", "")}`;
+  const source = args.from
+    ? await readFile(args.from, "utf8")
+    : JSON.stringify(await fetchApodRecord(sourceUrl));
+  const parsed = args.from && source.trimStart().startsWith("<")
+    ? parseApod(source)
+    : parseApodRecord(JSON.parse(source));
+  if (!parsed) {
+    console.log("> NASA did not publish a still-image exhibit for this record; archive unchanged.");
+    return;
+  }
+  const dateKey = parsed.date;
+  // The request selects a record; the date printed by NASA identifies it.
+  // Check the filename shape, not whether the source agrees with the request.
+  if (typeof dateKey !== "string" || !DATE_KEY.test(dateKey)) {
+    throw new Error("APOD record has no usable YYYY-MM-DD date");
+  }
+  console.log(`> ${dateKey}: ${parsed.title}`);
 
-  console.log("> downloading image…");
   const imageBytes = await fetchBytes(parsed.image_url);
-  console.log(`> raw image: ${(imageBytes.length / 1024).toFixed(1)} KB`);
-
   await mkdir(ARCHIVE_DIR, { recursive: true });
-  const jpegPath = resolve(ARCHIVE_DIR, `${dateKey}.jpg`);
-  await writeFile(jpegPath, imageBytes);
-
-  // Resize + compress so each committed image stays small (~300-600 KB).
-  const compressed = compressImage(jpegPath, 2400, 86);
-  const finalSize = (await stat(jpegPath)).size;
-  console.log(`> final image (${compressed}): ${(finalSize / 1024).toFixed(1)} KB`);
-
-  const entry = {
-    ...parsed,
-    date: dateKey,
-    original_url: sourceUrl,
-    image_bytes: finalSize,
-    fetched_at: new Date().toISOString(),
-  };
-  const entryPath = resolve(ARCHIVE_DIR, `${dateKey}.json`);
-  await writeFile(entryPath, JSON.stringify(entry, null, 2) + "\n");
+  // Decode away from the existing pair, including when refreshing the same date.
+  const stage = await mkdtemp(resolve(DATA_DIR, ".apod-"));
+  try {
+    const imagePath = resolve(stage, "source");
+    const jpegPath = resolve(stage, "exhibit.jpg");
+    await writeFile(imagePath, imageBytes);
+    compressImage(imagePath, jpegPath, 2400, 86);
+    const finalSize = (await stat(jpegPath)).size;
+    const entry = { ...parsed, image_bytes: finalSize, fetched_at: new Date().toISOString() };
+    const entryPath = resolve(stage, "exhibit.json");
+    await writeFile(entryPath, JSON.stringify(entry, null, 2) + "\n");
+    await rename(jpegPath, resolve(ARCHIVE_DIR, `${dateKey}.jpg`));
+    await rename(entryPath, resolve(ARCHIVE_DIR, `${dateKey}.json`));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 
   // ----------------------------------------------------------------
   // Rebuild the manifest by scanning data/archive/ for every dated
@@ -132,17 +125,60 @@ async function scanArchive(dir) {
     .reverse();
 }
 
-function compressImage(path, maxWidth, quality) {
+function compressImage(input, output, maxWidth, quality) {
+  const convertArgs = [`${input}[0]`, "-resize", `${maxWidth}x>`, "-quality", String(quality), "-strip", output];
   const attempts = [
-    ["magick", [path, "-resize", `${maxWidth}x>`, "-quality", String(quality), "-strip", path]],
-    ["convert", [path, "-resize", `${maxWidth}x>`, "-quality", String(quality), "-strip", path]],
-    ["sips", ["--resampleWidth", String(maxWidth), "-s", "format", "jpeg", "-s", "formatOptions", String(quality), path, "--out", path]],
+    ["magick", convertArgs],
+    ["convert", convertArgs],
+    ["sips", ["--resampleWidth", String(maxWidth), "-s", "format", "jpeg", "-s", "formatOptions", String(quality), input, "--out", output]],
   ];
   for (const [cmd, args] of attempts) {
-    const result = spawnSync(cmd, args, { stdio: "ignore" });
-    if (result.status === 0) return cmd;
+    const result = spawnSync(cmd, args, { stdio: "ignore", timeout: 30_000 });
+    if (result.status === 0) return;
   }
-  return "uncompressed";
+  throw new Error("APOD image could not be decoded and converted to JPEG (install ImageMagick or sips)");
+}
+
+async function fetchApodRecord(url) {
+  const response = await fetch(url, {
+    headers: { Accept: "application/json", "User-Agent": "apod-museum-importer/2.0" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`NASA APOD feed → ${response.status} for ${url}`);
+  return response.json();
+}
+
+function webUrl(value) {
+  if (typeof value !== "string") return "";
+  try {
+    const url = new URL(value.trim());
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+export function parseApodRecord(record) {
+  if (!record || typeof record !== "object" || typeof record.media_type !== "string" || !record.media_type.trim()) {
+    throw new Error("NASA APOD feed did not return an exhibit");
+  }
+  if (record.media_type.toLowerCase() !== "image") return null;
+  const text = (field) => typeof field === "string" ? tidy(stripTags(field)) : "";
+  const title = text(record.title);
+  if (!title) throw new Error("NASA APOD image record is missing its title");
+  const imageUrl = webUrl(record.hdurl);
+  if (!imageUrl) throw new Error("NASA APOD image record has no usable image URL");
+  const credit = text(record.credit).replace(/^(?:Image\s+|Picture\s+)?Credit(?:\s*&\s*Copyright)?\s*:\s*/i, "");
+  const copyright = text(record.copyright);
+  return {
+    title,
+    date: record.date,
+    image_url: imageUrl,
+    explanation: text(record.explanation),
+    ...(credit && { credit }),
+    ...(copyright && { copyright }),
+    original_url: webUrl(record.permalink) || webUrl(record.url) || APOD_URL,
+  };
 }
 
 // =================================================================
@@ -162,8 +198,8 @@ export function parseApod(html) {
     title,
     date,
     image_url: imageUrl,
-    credit,
-    copyright,
+    ...(credit && { credit }),
+    ...(copyright && { copyright }),
     explanation,
     original_url: APOD_URL,
   };
@@ -190,7 +226,7 @@ function pickDate(html) {
   const modern = html.match(new RegExp(`<p>\\s*\\n?\\s*(\\d{4})\\s+(${monthAlt})\\s+(\\d{1,2})\\s*<br>`, "i"));
   if (modern) {
     const [, y, monthName, d] = modern;
-    const m = String(months.indexOf(monthName) + 1).padStart(2, "0");
+    const m = String(months.findIndex((month) => month.toLowerCase() === monthName.toLowerCase()) + 1).padStart(2, "0");
     return `${y}-${m}-${String(d).padStart(2, "0")}`;
   }
 
@@ -198,11 +234,11 @@ function pickDate(html) {
   const legacy = html.match(new RegExp(`(${monthAlt})\\s+(\\d{1,2}),?\\s+(\\d{4})\\s*<br>`, "i"));
   if (legacy) {
     const [, monthName, d, y] = legacy;
-    const m = String(months.indexOf(monthName) + 1).padStart(2, "0");
+    const m = String(months.findIndex((month) => month.toLowerCase() === monthName.toLowerCase()) + 1).padStart(2, "0");
     return `${y}-${m}-${String(d).padStart(2, "0")}`;
   }
 
-  return new Date().toISOString().slice(0, 10);
+  return "";
 }
 
 function pickImage(html) {
@@ -286,24 +322,18 @@ function tidy(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-async function fetchText(url) {
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "apod-museum-scraper/1.0 (+https://github.com/CypherPoet/THREE-JS-APOD-Air-and-Space-Museum)",
-      "Accept": "text/html",
-    },
-  });
-  if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-  return response.text();
-}
-
 async function fetchBytes(url) {
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(60_000),
     headers: {
       "User-Agent": "apod-museum-scraper/1.0 (+https://github.com/CypherPoet/THREE-JS-APOD-Air-and-Space-Museum)",
     },
   });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText} for ${url}`);
+  const type = response.headers.get("content-type");
+  if (type && !/^image\/|^application\/octet-stream/i.test(type)) {
+    throw new Error(`APOD image URL returned ${type}, not an image`);
+  }
   return Buffer.from(await response.arrayBuffer());
 }
 
@@ -318,7 +348,7 @@ function parseArgs(argv) {
 }
 
 // Only run when invoked directly (not when imported by tests).
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     console.error("✗", err.message);
     process.exit(1);

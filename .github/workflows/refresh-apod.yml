@@ -47,6 +47,6 @@ jobs:
           fi
           DATE=$(node -e "console.log(require('./data/manifest.json').latest)")
           TITLE=$(node -e "console.log(require('./data/archive/' + require('./data/manifest.json').latest + '.json').title)")
-          git add data/manifest.json "data/archive/${DATE}.json" "data/archive/${DATE}.jpg"
-          git commit -m "Refresh APOD · ${DATE} · ${TITLE}"
+          git add -- data/manifest.json data/archive
+          git commit -m "Refresh APOD archive · latest: ${DATE} · ${TITLE}"
           git push

@@ -91,7 +91,10 @@ export function createUI() {
 
   function setHudDate(iso)   { hudDate.textContent = formatDate(iso); }
   function setHudTitle(title){ hudTitle.textContent = title; }
-  function setHudCredit(text){ hudCredit.textContent = text || ""; }
+  function setHudCredit(text){
+    hudCredit.textContent = text || "";
+    hudCredit.hidden = !text;
+  }
   function showInteractPrompt(show) { hudPrompt.hidden = !show; }
   function showLockHint(show) { hudLock.hidden = !show; }
 
@@ -102,7 +105,8 @@ export function createUI() {
     readerTitle.textContent = apod.title;
     readerCredit.textContent = apod.credit
       ? `Image · ${apod.credit}`
-      : "Image · NASA / APOD";
+      : "";
+    readerCredit.hidden = !apod.credit;
     // Drop-cap (.reader__body::first-letter in styles.css) requires the
     // first character to be a letter; scripts/fetch-apod.mjs tidy() guarantees this.
     readerBody.textContent = apod.explanation;
