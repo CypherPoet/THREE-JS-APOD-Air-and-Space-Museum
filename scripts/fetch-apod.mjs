@@ -142,9 +142,20 @@ function compressImage(input, output, maxWidth, quality) {
 async function fetchApodRecord(url) {
   const response = await fetch(url, {
     headers: { Accept: "application/json", "User-Agent": "apod-museum-importer/2.0" },
+    signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`NASA APOD feed → ${response.status} for ${url}`);
   return response.json();
+}
+
+function webUrl(value) {
+  if (typeof value !== "string") return "";
+  try {
+    const url = new URL(value.trim());
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 export function parseApodRecord(record) {
@@ -155,8 +166,8 @@ export function parseApodRecord(record) {
   const text = (field) => typeof field === "string" ? tidy(stripTags(field)) : "";
   const title = text(record.title);
   if (!title) throw new Error("NASA APOD image record is missing its title");
-  const imageUrl = typeof record.hdurl === "string" ? record.hdurl.trim() : "";
-  if (!/^https?:\/\//i.test(imageUrl)) throw new Error("NASA APOD image record has no usable image URL");
+  const imageUrl = webUrl(record.hdurl);
+  if (!imageUrl) throw new Error("NASA APOD image record has no usable image URL");
   const credit = text(record.credit).replace(/^(?:Image\s+|Picture\s+)?Credit(?:\s*&\s*Copyright)?\s*:\s*/i, "");
   const copyright = text(record.copyright);
   return {
@@ -166,7 +177,7 @@ export function parseApodRecord(record) {
     explanation: text(record.explanation),
     ...(credit && { credit }),
     ...(copyright && { copyright }),
-    original_url: record.permalink || record.url || APOD_URL,
+    original_url: webUrl(record.permalink) || webUrl(record.url) || APOD_URL,
   };
 }
 
@@ -313,6 +324,7 @@ function tidy(text) {
 
 async function fetchBytes(url) {
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(60_000),
     headers: {
       "User-Agent": "apod-museum-scraper/1.0 (+https://github.com/CypherPoet/THREE-JS-APOD-Air-and-Space-Museum)",
     },

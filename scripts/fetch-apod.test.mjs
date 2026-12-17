@@ -41,25 +41,28 @@ test("APOD CLI uses the source date, leaves missing credit out, and protects the
       date: "2026-12-16", media_type: "image", title: "Newer exhibit",
       permalink: "https://example.com/newer", hdurl: "https://example.com/image.png",
       explanation: "Description &amp; context.",
+      url: "https://example.com/fallback",
     };
     const latest = run(record);
     assert.equal(latest.status, 0, latest.stderr);
     const latestPath = join(archive, "2026-12-16.json");
     const latestEntry = await json(latestPath);
     assert.equal(latestEntry.date, "2026-12-16");
+    assert.equal(latestEntry.original_url, "https://example.com/newer");
     assert.equal(latestEntry.explanation, "Description & context.");
     assert.equal(Object.hasOwn(latestEntry, "credit"), false);
     assert.equal(Object.hasOwn(latestEntry, "copyright"), false);
     await assert.rejects(readFile(join(archive, "2026-12-15.json")), { code: "ENOENT" });
 
     const older = run({
-      ...record, date: "2026-12-14", title: "Older exhibit",
+      ...record, date: "2026-12-14", title: "Older exhibit", permalink: "not a URL",
       credit: 'Image Credit: <a href="https://example.com/photographer">Example Photographer</a>',
       copyright: "Example Rights Holder",
     });
     assert.equal(older.status, 0, older.stderr);
     const olderEntry = await json(join(archive, "2026-12-14.json"));
     assert.equal(olderEntry.date, "2026-12-14");
+    assert.equal(olderEntry.original_url, "https://example.com/fallback");
     assert.equal(olderEntry.credit, "Example Photographer");
     assert.equal(olderEntry.copyright, "Example Rights Holder");
     const manifestPath = join(dir, "data/manifest.json");
